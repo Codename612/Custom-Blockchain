@@ -1,22 +1,36 @@
-use blockchain::{Blockchain, block::Block};
+use blockchain::{transaction::Transaction, Blockchain};
+use std::time::Instant;
 
 fn main() {
+    let alice = [1u8; 32];
+    let bob = [2u8; 32];
+
     let mut blockchain = Blockchain::new();
+    println!("Difficulty: {} leading zero bits\n", blockchain.difficulty());
 
-    for height in 1..=3 {
-        let previous_hash = blockchain.latest_hash();
+    for height in 1..=3u64 {
+        let txs = vec![Transaction::new(alice, bob, height * 10, height - 1)];
 
-        let block = Block::new(height, height * 1000, previous_hash);
+        let start = Instant::now();
+        let block = blockchain.mine_block(height * 1000, txs);
+        let elapsed = start.elapsed();
+
+        println!(
+            "Mined block {} in {:?} (nonce {})",
+            height, elapsed, block.header.nonce
+        );
 
         blockchain.add_block(block).unwrap();
     }
 
-    println!("Blockchain:");
+    println!("\nBlockchain:");
 
     for block in blockchain.blocks() {
         println!(
-            "Block {} | Hash: {}",
+            "Block {} | Txs: {} | Nonce: {} | Hash: {}",
             block.header.height,
+            block.transactions.len(),
+            block.header.nonce,
             hex::encode(block.hash)
         );
     }
