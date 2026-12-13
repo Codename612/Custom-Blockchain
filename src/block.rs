@@ -103,6 +103,10 @@ impl Block {
     pub fn verify_merkle_root(&self) -> bool{
         self.header.merkle_root == Self::compute_merkle_root(&self.transactions)
     }
+
+    pub fn verify_signatures(&self) -> bool{
+        self.transactions.iter().all(|tx| tx.is_coinbase() || tx.verify_signature())
+    }
 }
 
 
