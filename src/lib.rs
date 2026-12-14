@@ -2,11 +2,13 @@ pub mod block;
 pub mod transaction;
 pub mod merkle;
 pub mod state;
+pub mod mempool;
 
 use block::{Block, Hash};
 use state::State;
 use std::fmt::{self};
 use crate::transaction::{Address, Transaction};
+use mempool::Mempool;
 
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -14,6 +16,7 @@ use std::fs;
 use std::path::Path;
 
 pub const DEFAULT_DIFFICULTY: u32 = 16;
+pub const MAX_BLOCK_TRANSACTIONS: usize = 100;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum BlockError {
@@ -123,6 +126,16 @@ impl Blockchain {
 
         block
     }
+
+    pub fn mine_pending(&mut self,mempool: &mut Mempool,miner: Address,timestamp: u64,) -> Result<(), BlockError> {
+        let txs = mempool.pending(MAX_BLOCK_TRANSACTIONS);
+        let block = self.mine_block(miner, timestamp, txs);
+
+        self.add_block(block)?;
+        mempool.prune(self);
+
+        Ok(())
+    }    
 
     fn validate_next(previous: &Block, current: &Block, difficulty: u32) -> Result<(), BlockError> {
         if !current.verify_hash() {

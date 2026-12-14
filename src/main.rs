@@ -1,7 +1,6 @@
-use blockchain::{transaction::Transaction, Blockchain};
+use blockchain::{mempool::Mempool, transaction::Transaction, Blockchain};
 use ed25519_dalek::SigningKey;
 use rand::rngs::OsRng;
-use std::time::Instant;
 
 fn short(address: &[u8; 32]) -> String {
     hex::encode(&address[..4])
@@ -19,35 +18,34 @@ fn main() {
     println!("Alice: {}  Bob: {}  Carol: {}\n", short(&a), short(&b), short(&c));
 
     let mut chain = Blockchain::new();
-    println!("Difficulty: {} leading zero bits\n", chain.difficulty());
+    let mut mempool = Mempool::new();
 
-    // Block 1: Alice mines (earns the reward), no other transactions.
-    // Block 2: Alice pays Bob 20, mined by Carol.
-    // Block 3: Bob pays Alice 5, mined by Alice.
-    let plan: Vec<([u8; 32], Vec<Transaction>)> = vec![
-        (a, vec![]),
-        (c, vec![Transaction::new_signed(&alice, b, 20, 0)]),
-        (a, vec![Transaction::new_signed(&bob, a, 5, 0)]),
-    ];
+    chain.mine_pending(&mut mempool, a, 1000).unwrap();
+    println!("Block 1 mined by Alice. Alice has {} coins.", chain.balance_of(&a));
 
-    for (i, (miner, txs)) in plan.into_iter().enumerate() {
-        let height = i as u64 + 1;
-
-        let start = Instant::now();
-        let block = chain.mine_block(miner, height * 1000, txs);
-        let elapsed = start.elapsed();
-
-        println!(
-            "Mined block {} by {} in {:?} ({} txs, nonce {})",
-            height,
-            short(&miner),
-            elapsed,
-            block.transactions.len(),
-            block.header.nonce
-        );
-
-        chain.add_block(block).unwrap();
+    let too_much = Transaction::new_signed(&alice, b, 1_000, 0);
+    match mempool.add(too_much, &chain) {
+        Ok(()) => println!("Unexpectedly accepted the overspend!"),
+        Err(e) => println!("Rejected overspend: {e}"),
     }
+
+    mempool.add(Transaction::new_signed(&alice, b, 20, 0), &chain).unwrap();
+    println!("Mempool: {} pending transaction(s)", mempool.len());
+
+    chain.mine_pending(&mut mempool, c, 2000).unwrap();
+    println!("Block 2 mined by Carol. Mempool now has {}.", mempool.len());
+
+    mempool.add(Transaction::new_signed(&bob, a, 5, 0), &chain).unwrap();
+    chain.mine_pending(&mut mempool, a, 3000).unwrap();
+    println!("Block 3 mined by Alice.");
+
+    println!("\nBalances:");
+    println!("  Alice: {}", chain.balance_of(&a));
+    println!("  Bob:   {}", chain.balance_of(&b));
+    println!("  Carol: {}", chain.balance_of(&c));
+
+    println!("\nTotal blocks: {}", chain.len());
+    println!("Blockchain valid: {}", chain.is_valid());
 
     let path = std::path::Path::new("chain.json");
     chain.save(path).unwrap();
@@ -57,12 +55,4 @@ fn main() {
     println!("\nSaved to {} and reloaded", path.display());
     println!("Blocks identical: {}", loaded.blocks() == chain.blocks());
     println!("Alice's balance after reload: {}", loaded.balance_of(&a));
-
-    println!("\nBalances:");
-    println!("  Alice: {}", chain.balance_of(&a));
-    println!("  Bob:   {}", chain.balance_of(&b));
-    println!("  Carol: {}", chain.balance_of(&c));
-
-    println!("\nTotal blocks: {}", chain.len());
-    println!("Blockchain valid: {}", chain.is_valid());
 }
