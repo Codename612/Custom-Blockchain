@@ -75,6 +75,10 @@ impl Mempool {
         self.txs.iter().take(max).cloned().collect()
     }
 
+    pub fn take_all(&mut self) -> Vec<Transaction> {
+        std::mem::take(&mut self.txs)
+    }
+
     pub fn prune(&mut self, chain: &Blockchain) {
         let old = std::mem::take(&mut self.txs);
 

@@ -3,6 +3,8 @@ pub mod transaction;
 pub mod merkle;
 pub mod state;
 pub mod mempool;
+pub mod message;
+pub mod node;
 
 use block::{Block, Hash};
 use state::State;
@@ -56,6 +58,23 @@ impl fmt::Display for BlockError {
 }
 
 impl std::error::Error for BlockError {}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReplaceError {
+    NotLonger,
+    Invalid(BlockError),
+}
+
+impl fmt::Display for ReplaceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotLonger => write!(f, "Candidate chain is not longer than ours"),
+            Self::Invalid(e) => write!(f, "Candidate chain is invalid: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ReplaceError {}
 
 #[derive(Serialize, Deserialize)]
 struct ChainFile{
@@ -214,6 +233,30 @@ impl Blockchain {
         self.state = next_state;
 
         Ok(())
+    }
+
+    pub fn replace_chain(&mut self, new_blocks: Vec<Block>) -> Result<Vec<Block>, ReplaceError> {
+        if new_blocks.len() <= self.blocks.len() {
+            return Err(ReplaceError::NotLonger);
+        }
+
+        let new_state =
+            Self::replay(&new_blocks, self.difficulty).map_err(ReplaceError::Invalid)?;
+
+        // Blocks up to the fork point are shared; everything after is abandoned
+        let common = self
+            .blocks
+            .iter()
+            .zip(new_blocks.iter())
+            .take_while(|(ours, theirs)| ours.hash == theirs.hash)
+            .count();
+
+        let abandoned = self.blocks[common..].to_vec();
+
+        self.blocks = new_blocks;
+        self.state = new_state;
+
+        Ok(abandoned)
     }
 
     pub fn is_valid(&self) -> bool {
