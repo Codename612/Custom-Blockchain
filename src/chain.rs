@@ -8,7 +8,6 @@ use std::error::Error;
 use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::sync::atomic::AtomicBool;
 
 pub const DEFAULT_DIFFICULTY: u32 = 16;
 pub const MAX_BLOCK_TRANSACTIONS: usize = 100;
@@ -152,23 +151,6 @@ impl Blockchain {
 
         for pair in blocks.windows(2) {
             Self::validate_next(&pair[0], &pair[1], difficulty, now)?;
-            state.apply_block(&pair[1])?;
-        }
-
-        Ok(state)
-    }
-
-    fn repay(blocks: &[Block], difficulty: u32,)-> Result<State, BlockError>{
-        let first = blocks.first().ok_or(BlockError::InvalidGenesis)?;
-
-        if *first != Block::genesis() {
-            return Err(BlockError::InvalidGenesis);
-        }
-
-        let mut state = State::default();
-
-        for pair in blocks.windows(2) {
-            Self::validate_next(&pair[0], &pair[1], difficulty, current_time())?;
             state.apply_block(&pair[1])?;
         }
 
@@ -731,6 +713,7 @@ mod tests {
         assert_eq!(chain.next_timestamp(), ahead + 1);
     }
 
+    use std::sync::atomic::AtomicBool;
     #[test]
     fn a_template_mined_elsewhere_can_be_added() {
         let mut chain = test_chain();

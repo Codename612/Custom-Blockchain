@@ -2,7 +2,7 @@
 
 A proof-of-work blockchain written from scratch in Rust, with signed transactions, account balances, a mempool, and a peer-to-peer node that syncs over TCP.
 
-I built this to understand how blockchains work under the hood, so it favors readable code and thorough tests over performance. It is a learning project, not production software.
+I built this to understand how blockchains work under the hood. It is a learning project, not production software.
 
 ## Features
 
@@ -80,26 +80,6 @@ The protocol logic lives in a plain `Node` struct that never touches a socket, s
  peer connections --> reader tasks --+
  CLI / commands ---------------------+--> node task (owns Node) --> per-peer writer tasks --> peers
  mining thread (cancellable) --------+
-```
-
-## Project layout
-
-```
-src/
-  block.rs        block header, hashing, mining
-  transaction.rs  transactions and Ed25519 signatures
-  merkle.rs       Merkle root
-  state.rs        balances, nonces, block rewards
-  chain.rs        the chain: validation, fork replacement, persistence
-  error.rs        error types
-  mempool.rs      pending transaction pool
-  message.rs      network message types
-  node.rs         protocol logic, independent of sockets
-  net.rs          TCP layer (tokio)
-  bin/demo.rs     local demo
-  bin/node.rs     command-line node and wallet
-tests/
-  network.rs      multi-node integration tests
 ```
 
 ## Testing

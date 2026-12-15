@@ -4,7 +4,6 @@ use crate::message::Message;
 use crate::transaction::{Address, Transaction};
 use crate::{BlockError, Blockchain};
 use crate::chain::MAX_BLOCK_TRANSACTIONS;
-use std::sync::atomic::AtomicBool;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Reaction {
@@ -416,6 +415,7 @@ mod tests {
         assert_eq!(a.mempool().len(), 1);
         assert_eq!(a.mempool().transactions()[0], tx);
     }
+    use std::sync::atomic::AtomicBool;
     #[test]
     fn block_mined_from_a_template_is_accepted_and_broadcast() {
         let mut a = node();
