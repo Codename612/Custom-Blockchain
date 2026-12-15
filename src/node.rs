@@ -3,6 +3,8 @@ use crate::mempool::{Mempool, MempoolError};
 use crate::message::Message;
 use crate::transaction::{Address, Transaction};
 use crate::{BlockError, Blockchain};
+use crate::chain::MAX_BLOCK_TRANSACTIONS;
+use std::sync::atomic::AtomicBool;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Reaction {
@@ -19,6 +21,13 @@ impl Node {
     pub fn new(difficulty: u32) -> Self {
         Self {
             chain: Blockchain::with_difficulty(difficulty),
+            mempool: Mempool::new(),
+        }
+    }
+    
+    pub fn with_chain(chain: Blockchain) -> Self {
+        Self {
+            chain,
             mempool: Mempool::new(),
         }
     }
@@ -59,6 +68,25 @@ impl Node {
         Ok(Reaction {
             reply: vec![],
             broadcast: vec![Message::NewBlock(tip)],
+        })
+    }
+
+    pub fn next_timestamp(&self) -> u64 {
+        self.chain.next_timestamp()
+    }
+
+    pub fn block_template(&self, miner: Address, timestamp: u64) -> Block {
+        self.chain
+            .block_template(miner, timestamp, self.mempool.pending(MAX_BLOCK_TRANSACTIONS))
+    }
+
+    pub fn accept_mined_block(&mut self, block: Block) -> Result<Reaction, BlockError> {
+        self.chain.add_block(block.clone())?;
+        self.mempool.prune(&self.chain);
+
+        Ok(Reaction {
+            reply: vec![],
+            broadcast: vec![Message::NewBlock(block)],
         })
     }
 
@@ -387,5 +415,38 @@ mod tests {
         // ...but the payment is back in the mempool, ready for the next block.
         assert_eq!(a.mempool().len(), 1);
         assert_eq!(a.mempool().transactions()[0], tx);
+    }
+    #[test]
+    fn block_mined_from_a_template_is_accepted_and_broadcast() {
+        let mut a = node();
+
+        let mut template = a.block_template(addr(1), a.next_timestamp());
+        assert!(template.mine_cancellable(&AtomicBool::new(false)));
+
+        let reaction = a.accept_mined_block(template.clone()).unwrap();
+
+        assert_eq!(a.chain().len(), 2);
+        assert_eq!(reaction.broadcast, vec![Message::NewBlock(template)]);
+    }
+
+    #[test]
+    fn stale_template_is_rejected_after_the_tip_moves() {
+        let mut a = node();
+        let mut b = node();
+
+        // a starts mining on top of genesis...
+        let mut template = a.block_template(addr(1), 1000);
+
+        // ...but b's block arrives first.
+        b.mine_block(addr(2), 1000).unwrap();
+        let theirs = b.chain().latest_block().clone();
+        a.handle_message(Message::NewBlock(theirs));
+
+        // a's finished block no longer fits, and nothing is corrupted.
+        assert!(template.mine_cancellable(&AtomicBool::new(false)));
+        assert!(a.accept_mined_block(template).is_err());
+        assert_eq!(a.chain().len(), 2);
+        assert_eq!(a.chain().balance_of(&addr(2)), 50);
+        assert_eq!(a.chain().balance_of(&addr(1)), 0);
     }
 }

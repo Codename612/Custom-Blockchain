@@ -2,8 +2,11 @@ use crate::merkle::merkle_root;
 use crate::transaction::Transaction;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub type Hash = [u8; 32];
+
+const CANCEL_CHECK_INTERVAL: u64 = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockHeader {
@@ -78,17 +81,26 @@ impl Block {
         merkle_root(&leaves)
     }
 
-    pub fn mine(&mut self){
+    pub fn mine_cancellable(&mut self, cancel: &AtomicBool) -> bool {
         loop {
-            let hash= self.header.calculate_hash();
-
-            if leading_zero_bits(&hash) >= self.header.difficulty{
-                self.hash = hash;
-                return;
+            if self.header.nonce % CANCEL_CHECK_INTERVAL == 0 && cancel.load(Ordering::Relaxed) {
+                return false;
             }
 
-            self.header.nonce += 1
+            let hash = self.header.calculate_hash();
+
+            if leading_zero_bits(&hash) >= self.header.difficulty {
+                self.hash = hash;
+                return true;
+            }
+
+            self.header.nonce += 1;
         }
+    }
+
+    pub fn mine(&mut self) {
+        let never = AtomicBool::new(false);
+        self.mine_cancellable(&never);
     }
 
     pub fn meets_difficulty(&self) ->bool{
@@ -141,5 +153,43 @@ mod tests {
 
         assert!(genesis.verify_hash());
         assert!(genesis.meets_difficulty());
+    }
+
+    #[test]
+    fn cancelled_mining_gives_up() {
+        let cancel = AtomicBool::new(true);
+        // 255 bits is effectively impossible, so only cancellation can end this.
+        let mut block = Block::new(1, 1000, [0u8; 32], vec![], 255);
+
+        assert!(!block.mine_cancellable(&cancel));
+    }
+
+    #[test]
+    fn uncancelled_mining_succeeds() {
+        let cancel = AtomicBool::new(false);
+        let mut block = Block::new(1, 1000, [0u8; 32], vec![], 8);
+
+        assert!(block.mine_cancellable(&cancel));
+        assert!(block.verify_hash());
+        assert!(block.meets_difficulty());
+    }
+
+    #[test]
+    fn mining_can_be_cancelled_from_another_thread() {
+        use std::time::Duration;
+
+        let cancel = AtomicBool::new(false);
+        let mut block = Block::new(1, 1000, [0u8; 32], vec![], 255);
+
+        let finished = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                cancel.store(true, Ordering::Relaxed);
+            });
+
+            block.mine_cancellable(&cancel)
+        });
+
+        assert!(!finished);
     }
 }

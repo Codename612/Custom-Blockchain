@@ -15,6 +15,7 @@ pub enum BlockError {
     InvalidNonce,
     InsufficientBalance,
     BalanceOverflow,
+    TimestampTooFarInFuture,
 }
 
 impl fmt::Display for BlockError {
@@ -33,6 +34,7 @@ impl fmt::Display for BlockError {
             Self::InvalidNonce => write!(f, "Transaction nonce does not match the sender's account"),
             Self::InsufficientBalance => write!(f, "Sender balance is too low"),
             Self::BalanceOverflow => write!(f, "Balance overflow"),
+            Self::TimestampTooFarInFuture => write!(f, "Block timestamp is too far in the future"),
         }
     }
 }

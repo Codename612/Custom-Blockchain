@@ -7,9 +7,17 @@ use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fs;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::AtomicBool;
 
 pub const DEFAULT_DIFFICULTY: u32 = 16;
 pub const MAX_BLOCK_TRANSACTIONS: usize = 100;
+pub const MAX_FUTURE_DRIFT_SECS: u64 = 2 * 60 * 60;
+
+
+pub fn current_time() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
 
 #[derive(Serialize, Deserialize)]
 struct ChainFile{
@@ -67,18 +75,25 @@ impl Blockchain {
         self.state.nonce_of(address)
     }
 
-    pub fn mine_block(&self, miner: Address, timestamp: u64, transactions: Vec<Transaction>) -> Block{
+    pub fn block_template(&self,miner: Address,timestamp: u64,transactions: Vec<Transaction>,) -> Block {
         let tip = self.latest_block();
-        let height = tip.header.height +1;
+        let height = tip.header.height + 1;
 
         let mut all_txs = Vec::with_capacity(transactions.len() + 1);
         all_txs.push(Transaction::coinbase(miner, state::BLOCK_REWARD, height));
         all_txs.extend(transactions);
 
-        let mut block = Block::new(height, timestamp, tip.hash, all_txs, self.difficulty);
-        block.mine();
+        Block::new(height, timestamp, tip.hash, all_txs, self.difficulty)
+    }
 
+    pub fn mine_block(&self,miner: Address,timestamp: u64,transactions: Vec<Transaction>,) -> Block {
+        let mut block = self.block_template(miner, timestamp, transactions);
+        block.mine();
         block
+    }
+
+    pub fn next_timestamp(&self) -> u64 {
+        current_time().max(self.latest_block().header.timestamp.saturating_add(1))
     }
 
     pub fn mine_pending(&mut self,mempool: &mut Mempool,miner: Address,timestamp: u64,) -> Result<(), BlockError> {
@@ -91,7 +106,7 @@ impl Blockchain {
         Ok(())
     }    
 
-    fn validate_next(previous: &Block, current: &Block, difficulty: u32) -> Result<(), BlockError> {
+    fn validate_next(previous: &Block, current: &Block, difficulty: u32, now: u64) -> Result<(), BlockError> {
         if !current.verify_hash() {
             return Err(BlockError::InvalidHash);
         }
@@ -116,11 +131,17 @@ impl Blockchain {
         if current.header.timestamp <= previous.header.timestamp {
             return Err(BlockError::InvalidTimestamp);
         }
+        if current.header.timestamp <= previous.header.timestamp {
+            return Err(BlockError::InvalidTimestamp);
+        }
+        if current.header.timestamp > now.saturating_add(MAX_FUTURE_DRIFT_SECS) {
+            return Err(BlockError::TimestampTooFarInFuture);
+        }        
 
         Ok(())
     }
 
-    fn replay(blocks: &[Block], difficulty: u32) -> Result<State, BlockError> {
+    fn replay(blocks: &[Block], difficulty: u32, now: u64) -> Result<State, BlockError> {
         let first = blocks.first().ok_or(BlockError::InvalidGenesis)?;
 
         if *first != Block::genesis() {
@@ -130,14 +151,14 @@ impl Blockchain {
         let mut state = State::default();
 
         for pair in blocks.windows(2) {
-            Self::validate_next(&pair[0], &pair[1], difficulty)?;
+            Self::validate_next(&pair[0], &pair[1], difficulty, now)?;
             state.apply_block(&pair[1])?;
         }
 
         Ok(state)
     }
 
-    fn repay(blocks: &[Block], difficulty: u32)-> Result<State, BlockError>{
+    fn repay(blocks: &[Block], difficulty: u32,)-> Result<State, BlockError>{
         let first = blocks.first().ok_or(BlockError::InvalidGenesis)?;
 
         if *first != Block::genesis() {
@@ -147,7 +168,7 @@ impl Blockchain {
         let mut state = State::default();
 
         for pair in blocks.windows(2) {
-            Self::validate_next(&pair[0], &pair[1], difficulty)?;
+            Self::validate_next(&pair[0], &pair[1], difficulty, current_time())?;
             state.apply_block(&pair[1])?;
         }
 
@@ -155,11 +176,15 @@ impl Blockchain {
     }
 
     pub fn validate_chain(blocks: &[Block], difficulty: u32) -> Result<(), BlockError> {
-        Self::repay(blocks, difficulty).map(|_| ())
+        Self::replay(blocks, difficulty, current_time()).map(|_| ())
     }
 
     pub fn add_block(&mut self, block: Block) -> Result<(), BlockError> {
-        Self::validate_next(self.latest_block(), &block, self.difficulty)?;
+        self.add_block_at(block, current_time())
+    }
+
+    pub fn add_block_at(&mut self, block: Block, now: u64) -> Result<(), BlockError> {
+        Self::validate_next(self.latest_block(), &block, self.difficulty, now)?;
 
         let mut next_state = self.state.clone();
         next_state.apply_block(&block)?;
@@ -176,7 +201,7 @@ impl Blockchain {
         }
 
         let new_state =
-            Self::replay(&new_blocks, self.difficulty).map_err(ReplaceError::Invalid)?;
+            Self::replay(&new_blocks, self.difficulty, current_time()).map_err(ReplaceError::Invalid)?;
 
         // Blocks up to the fork point are shared; everything after is abandoned
         let common = self
@@ -213,7 +238,7 @@ impl Blockchain {
         let json = fs::read_to_string(path)?;
         let file: ChainFile = serde_json::from_str(&json)?;
 
-        let state = Self::replay(&file.blocks, difficulty)?;
+        let state = Self::replay(&file.blocks, difficulty, current_time())?;
 
         Ok(Self {
             blocks: file.blocks,
@@ -228,7 +253,7 @@ impl Blockchain {
         } else {
             Ok(Self::with_difficulty(difficulty))
         }
-    }        
+    }   
 }
 
 impl Default for Blockchain {
@@ -665,5 +690,55 @@ mod tests {
 
         assert_eq!(chain.len(), 1);
         assert!(chain.is_valid());
+    }
+    #[test]
+    fn accepts_a_timestamp_exactly_at_the_drift_limit() {
+        let mut chain = test_chain();
+        let now = 10_000;
+        let block = chain.mine_block(addr(1), now + MAX_FUTURE_DRIFT_SECS, vec![]);
+
+        assert!(chain.add_block_at(block, now).is_ok());
+    }
+
+    #[test]
+    fn rejects_a_timestamp_beyond_the_drift_limit() {
+        let mut chain = test_chain();
+        let now = 10_000;
+        let block = chain.mine_block(addr(1), now + MAX_FUTURE_DRIFT_SECS + 1, vec![]);
+
+        assert_eq!(
+            chain.add_block_at(block, now),
+            Err(BlockError::TimestampTooFarInFuture)
+        );
+    }
+
+    #[test]
+    fn rejects_a_block_dated_in_the_far_future() {
+        let mut chain = test_chain();
+        let block = chain.mine_block(addr(1), u64::MAX, vec![]);
+
+        assert_eq!(chain.add_block(block), Err(BlockError::TimestampTooFarInFuture));
+    }
+
+    #[test]
+    fn next_timestamp_is_always_after_the_tip() {
+        let mut chain = test_chain();
+
+        // A block a little ahead of the clock (but within the allowed drift).
+        let ahead = current_time() + 100;
+        add(&mut chain, 1, ahead, vec![]).unwrap();
+
+        assert_eq!(chain.next_timestamp(), ahead + 1);
+    }
+
+    #[test]
+    fn a_template_mined_elsewhere_can_be_added() {
+        let mut chain = test_chain();
+
+        let mut template = chain.block_template(addr(1), 1000, vec![]);
+        assert!(template.mine_cancellable(&AtomicBool::new(false)));
+
+        assert!(chain.add_block(template).is_ok());
+        assert_eq!(chain.balance_of(&addr(1)), BLOCK_REWARD);
     }
 }
